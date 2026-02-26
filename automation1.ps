@@ -1,0 +1,176 @@
+//@version=5
+strategy("ICT Displacement + FVG Retracement Strategy", overlay=true, 
+     initial_capital=10000, default_qty_type=strategy.percent_of_equity, 
+     default_qty_value=100, commission_type=strategy.commission.percent, 
+     commission_value=0.1)
+
+// Stage 1: Define input parameters
+lookbackPeriod = input.int(15, "Lookback Period", minval=10, maxval=50)
+fvgLookback = input.int(3, "FVG Lookback", minval=2, maxval=10)
+boxTransparency = input.int(70, "Box Transparency", minval=0, maxval=90)
+showAlerts = input.bool(true, "Show Alerts")
+riskReward = input.float(2.0, "Risk/Reward Ratio", minval=1.5, maxval=5.0, step=0.5)
+stopOffset = input.float(0.1, "Stop Loss Offset %", minval=0.05, maxval=0.5, step=0.05)
+
+// Stage 2: Initialize variables
+var float rangeHigh = na
+var float rangeLow = na
+var float fvgTop = na
+var float fvgBottom = na
+var bool fvgActive = false
+var float targetPrice = na
+var float stopLossPrice = na
+var int alertTriggered = 0
+var int displacementBarIndex = na
+var float entryPrice = na
+
+// Stage 3: Calculate accumulation range (7-9 range as described)
+// Using last 15 candles to find highest and lowest points
+highestHigh = ta.highest(high, lookbackPeriod)
+lowestLow = ta.lowest(low, lookbackPeriod)
+
+// Stage 4: Detect displacement (manipulation move)
+// Price drops below range then immediately reverses
+displacementDown = low < lowestLow[1] and close > open and close > lowestLow[1]
+displacementBar = displacementDown ? bar_index : na
+
+// Stage 5: Calculate FVG when displacement occurs
+if displacementDown
+    // Stage 6: Create FVG (green box) - looking for 3-candle pattern
+    // Candle 1: Down move, Candle 2: Displacement, Candle 3: Continuation
+    fvgTop := high[1]  // High of displacement candle
+    fvgBottom := low[2] // Low of candle before displacement
+    fvgActive := true
+    alertTriggered := 0
+    displacementBarIndex := bar_index
+
+// Stage 7: Maintain FVG box for lookback period
+if fvgActive and bar_index > displacementBarIndex + fvgLookback
+    fvgActive := false
+
+// Stage 8: Draw accumulation range lines
+if barstate.islast
+    rangeHighLine = line.new(bar_index - lookbackPeriod, highestHigh[1], bar_index, highestHigh[1], 
+         color=color.gray, width=1, style=line.style_dashed)
+    rangeLowLine = line.new(bar_index - lookbackPeriod, lowestLow[1], bar_index, lowestLow[1], 
+         color=color.gray, width=1, style=line.style_dashed)
+
+// Stage 9: Draw FVG box when active
+if fvgActive and not na(displacementBarIndex)
+    // Create green box for FVG
+    box.new(displacementBarIndex - 1, fvgTop, displacementBarIndex + 1, fvgBottom, border_color=color.new(color.green, 50), bgcolor=color.new(color.green, boxTransparency))
+
+// Stage 10: Calculate range height for target (15)
+rangeHeight = highestHigh[1] - lowestLow[1]
+
+// Stage 11: Monitor for retracement into FVG (Entry at 6 or 7)
+priceInFvg = fvgActive and low <= fvgTop and high >= fvgBottom
+
+// Stage 12: Check for candle touching FVG
+candleTouchesFvg = priceInFvg and low <= fvgTop and low >= fvgBottom
+
+// Stage 13: Set stop loss and target when entry triggered
+if candleTouchesFvg and alertTriggered == 0 and strategy.position_size == 0
+    alertTriggered := 1
+    entryPrice := close
+    stopLossPrice := fvgBottom - (rangeHeight * stopOffset)  // Stop just below box
+    targetPrice := entryPrice + ((entryPrice - stopLossPrice) * riskReward)  // Target based on risk/reward
+    
+    // Stage 14: Enter trade
+    strategy.entry("Long Entry", strategy.long, comment="ICT Long")
+    strategy.exit("Long Exit", "Long Entry", stop=stopLossPrice, limit=targetPrice,
+         comment="TP/SL")
+    
+    // Stage 14b: Trigger alerts
+    if showAlerts
+        alert("TRADE READY - Long Entry Signal\n" + 
+              "Entry Zone: " + str.tostring(fvgTop) + " to " + str.tostring(fvgBottom) + "\n" + 
+              "Entry Price: " + str.tostring(entryPrice) + "\n" +
+              "Target: " + str.tostring(targetPrice) + "\n" + 
+              "Stop Loss: " + str.tostring(stopLossPrice), alert.freq_once_per_bar)
+
+// Stage 15: Plot trade levels when active
+if alertTriggered == 1 and strategy.position_size != 0
+    // Plot entry zone
+    entryBox = box.new(bar_index - 2, fvgTop, bar_index + 2, fvgBottom,border_color=color.yellow, bgcolor=color.new(color.yellow, 80))
+    
+    // Plot target line
+    targetLine = line.new(bar_index, targetPrice, bar_index + 5, targetPrice,color=color.green, width=2, style=line.style_dashed)
+    
+    // Plot stop loss line
+    stopLine = line.new(bar_index, stopLossPrice, bar_index + 5, stopLossPrice,color=color.red, width=2, style=line.style_dashed)
+    
+    // Add labels
+    label.new(bar_index + 3, targetPrice, "Target (15)\n" + str.tostring(targetPrice), color=color.green,textcolor=color.white, style=label.style_label_down, yloc=yloc.price)
+    label.new(bar_index + 3, stopLossPrice, "Stop Loss\n" + str.tostring(stopLossPrice), color=color.red,textcolor=color.white, style=label.style_label_up, yloc=yloc.price)
+    
+    // Plot entry price line
+    entryLine = line.new(bar_index, entryPrice, bar_index + 5, entryPrice,color=color.blue, width=1, style=line.style_dotted)
+    label.new(bar_index + 3, entryPrice, "Entry\n" + str.tostring(entryPrice), color=color.blue,textcolor=color.white, style=label.style_label_center, yloc=yloc.price)
+
+// Stage 16: Additional visual elements
+// Mark the accumulation range (7-9)
+if barstate.islast
+    midRange = (highestHigh[1] + lowestLow[1]) / 2
+    label.new(bar_index - lookbackPeriod, highestHigh[1], "Range High (9)\n" + str.tostring(highestHigh[1]),color=color.gray, textcolor=color.white, style=label.style_label_down)
+    label.new(bar_index - lookbackPeriod, lowestLow[1], "Range Low (7)\n" + str.tostring(lowestLow[1]),color=color.gray, textcolor=color.white, style=label.style_label_up)
+
+// Plot displacement signal
+plotshape(displacementDown, style=shape.triangleup, location=location.belowbar,color=color.blue, size=size.small, title="Displacement")
+
+// Conditional plot for entry signal
+plotshape(candleTouchesFvg and alertTriggered == 0, style=shape.circle, location=location.abovebar,color=color.green, size=size.normal, title="Entry Signal")
+
+// Stage 17: Strategy performance metrics
+if strategy.position_size != 0
+    // Calculate current P&L
+    currentPL = (close - entryPrice) * strategy.position_size
+    plPercent = (currentPL / entryPrice) * 100
+    
+    // Display P&L on chart
+    var label plLabel = na
+    if na(plLabel)
+        plLabel := label.new(bar_index, high, "P&L: $" + str.tostring(currentPL, "#.##") +" (" + str.tostring(plPercent, "#.##") + "%)",    color=currentPL > 0 ? color.green : color.red,textcolor=color.white, style=label.style_label_center, xloc=xloc.bar_index, yloc=yloc.abovebar)
+    else
+        label.set_xy(plLabel, bar_index, high)
+        label.set_text(plLabel, "P&L: $" + str.tostring(currentPL, "#.##") + " (" + str.tostring(plPercent, "#.##") + "%)")
+        label.set_color(plLabel, currentPL > 0 ? color.green : color.red)
+
+// Stage 18: Background color for active trades
+bgcolor(strategy.position_size != 0 ? color.new(color.blue, 95) : na, title="Trade Active Background")
+
+// Stage 19: Strategy summary table
+if barstate.islast
+    var table summaryTable = table.new(position.top_right, 2, 6, bgcolor=color.white, border_width=1)
+    
+    // Calculate strategy statistics
+    totalTrades = strategy.closedtrades
+    winningTrades = 0
+    losingTrades = 0
+    totalProfit = 0.0
+    
+    for i = 0 to totalTrades - 1
+        tradeProfit = strategy.closedtrades.profit(i)
+        totalProfit := totalProfit + tradeProfit
+        if tradeProfit > 0
+            winningTrades := winningTrades + 1
+        else
+            losingTrades := losingTrades + 1
+    
+    winRate = totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0
+    
+    // Populate table
+    table.cell(summaryTable, 0, 0, "ICT Strategy Summary", text_color=color.black, bgcolor=color.gray)
+    table.cell(summaryTable, 0, 1, "Total Trades:", text_color=color.black)
+    table.cell(summaryTable, 1, 1, str.tostring(totalTrades), text_color=color.blue)
+    table.cell(summaryTable, 0, 2, "Win Rate:", text_color=color.black)
+    table.cell(summaryTable, 1, 2, str.tostring(winRate, "#.##") + "%", text_color=color.green)
+    table.cell(summaryTable, 0, 3, "Total P&L:", text_color=color.black)
+    table.cell(summaryTable, 1, 3, "$" + str.tostring(totalProfit, "#.##"), 
+         text_color=totalProfit > 0 ? color.green : color.red)
+    table.cell(summaryTable, 0, 4, "Avg Trade:", text_color=color.black)
+    table.cell(summaryTable, 1, 4, "$" + str.tostring(totalTrades > 0 ? totalProfit / totalTrades : 0, "#.##"), 
+         text_color=color.purple)
+    table.cell(summaryTable, 0, 5, "Current Status:", text_color=color.black)
+    table.cell(summaryTable, 1, 5, strategy.position_size != 0 ? "In Trade" : "Flat", 
+         text_color=strategy.position_size != 0 ? color.green : color.red)

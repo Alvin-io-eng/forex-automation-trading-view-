@@ -1,0 +1,101 @@
+//@version=5
+indicator("ICT Displacement + FVG Retracement", overlay=true, format=format.price)
+
+// Stage 1: Define input parameters
+lookbackPeriod = input.int(15, "Lookback Period", minval=10, maxval=50)
+fvgLookback = input.int(3, "FVG Lookback", minval=2, maxval=10)
+boxTransparency = input.int(70, "Box Transparency", minval=0, maxval=90)
+showAlerts = input.bool(true, "Show Alerts")
+
+// Stage 2: Initialize variables
+var float rangeHigh = na
+var float rangeLow = na
+var float fvgTop = na
+var float fvgBottom = na
+var bool fvgActive = false
+var float targetPrice = na
+var float stopLossPrice = na
+var int alertTriggered = 0
+
+// Stage 3: Calculate accumulation range (7-9 range as described)
+// Using last 15 candles to find highest and lowest points
+highestHigh = ta.highest(high, lookbackPeriod)
+lowestLow = ta.lowest(low, lookbackPeriod)
+
+// Stage 4: Detect displacement (manipulation move)
+// Price drops below range then immediately reverses
+displacementDown = low < lowestLow[1] and close > open and close > lowestLow[1]
+displacementBar = displacementDown ? bar_index : na
+
+// Stage 5: Calculate FVG when displacement occurs
+if displacementDown
+    // Stage 6: Create FVG (green box) - looking for 3-candle pattern
+    // Candle 1: Down move, Candle 2: Displacement, Candle 3: Continuation
+    fvgTop := high[1]  // High of displacement candle
+    fvgBottom := low[2] // Low of candle before displacement
+    fvgActive := true
+    alertTriggered := 0
+
+// Stage 7: Maintain FVG box for lookback period
+if fvgActive and bar_index > displacementBar + fvgLookback
+    fvgActive := false
+
+// Stage 8: Draw accumulation range lines
+rangeHighLine = line.new(bar_index - lookbackPeriod, highestHigh[1], bar_index, highestHigh[1], 
+     color=color.gray, width=1, style=line.style_dashed)
+rangeLowLine = line.new(bar_index - lookbackPeriod, lowestLow[1], bar_index, lowestLow[1], 
+     color=color.gray, width=1, style=line.style_dashed)
+
+// Stage 9: Draw FVG box when active
+if fvgActive
+    // Create green box for FVG
+    box.new(displacementBar - 1, fvgTop, displacementBar + 1, fvgBottom,border_color=color.new(color.green, 50),bgcolor=color.new(color.green, boxTransparency))
+
+// Stage 10: Calculate range height for target (15)
+rangeHeight = highestHigh[1] - lowestLow[1]
+
+// Stage 11: Monitor for retracement into FVG (Entry at 6 or 7)
+priceInFvg = fvgActive and low <= fvgTop and high >= fvgBottom
+
+// Stage 12: Check for candle touching FVG
+candleTouchesFvg = priceInFvg and low <= fvgTop and low >= fvgBottom
+
+// Stage 13: Set stop loss and target when entry triggered
+if candleTouchesFvg and alertTriggered == 0
+    alertTriggered := 1
+    stopLossPrice := fvgBottom - (rangeHeight * 0.1)  // Stop just below box
+    targetPrice := close + (rangeHeight * 2)  // Target double the range height
+    
+    // Stage 14: Trigger alerts
+    if showAlerts
+        alert("TRADE READY - Long Entry Signal\n" + 
+              "Entry Zone: " + str.tostring(fvgTop) + " to " + str.tostring(fvgBottom) + "\n" + 
+              "Target: " + str.tostring(targetPrice) + "\n" + 
+              "Stop Loss: " + str.tostring(stopLossPrice), alert.freq_once_per_bar)
+
+// Stage 15: Plot trade levels when active
+if alertTriggered == 1
+    // Plot entry zone
+    entryBox = box.new(bar_index - 2, fvgTop, bar_index + 2, fvgBottom,border_color=color.yellow, bgcolor=color.new(color.yellow, 80))
+    
+    // Plot target line
+    targetLine = line.new(bar_index, targetPrice, bar_index + 5, targetPrice,color=color.green, width=2, style=line.style_dashed)
+    
+    // Plot stop loss line
+    stopLine = line.new(bar_index, stopLossPrice, bar_index + 5, stopLossPrice,color=color.red, width=2, style=line.style_dashed)
+    
+    // Add labels
+    label.new(bar_index + 3, targetPrice, "Target (15)", color=color.green,textcolor=color.white, style=label.style_label_down, yloc=yloc.price)
+    label.new(bar_index + 3, stopLossPrice, "Stop Loss", color=color.red,textcolor=color.white, style=label.style_label_up, yloc=yloc.price)
+
+// Stage 16: Additional visual elements
+// Mark the accumulation range (7-9)
+midRange = (highestHigh[1] + lowestLow[1]) / 2
+label.new(bar_index - lookbackPeriod, highestHigh[1], "Range High (9)",color=color.gray, textcolor=color.white, style=label.style_label_down)
+label.new(bar_index - lookbackPeriod, lowestLow[1], "Range Low (7)",color=color.gray, textcolor=color.white, style=label.style_label_up)
+
+// Plot displacement signal
+plotshape(displacementDown, style=shape.triangleup, location=location.belowbar,color=color.blue, size=size.small, title="Displacement")
+
+// Conditional plot for entry signal
+plotshape(candleTouchesFvg and alertTriggered == 0, style=shape.circle, location=location.abovebar,color=color.green, size=size.normal, title="Entry Signal")
